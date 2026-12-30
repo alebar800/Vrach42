@@ -32,22 +32,85 @@ function sleep(ms) {
 function normalizeDateAttr(raw) {
   if (!raw) return null;
   const s = String(raw).trim();
+  // Real vrach42.ru bootstrap-datepicker stores UTC-midnight Unix timestamp in ms (e.g. "1798675200000")
+  if (/^\d{12,14}$/.test(s)) {
+    const d = new Date(Number(s));
+    if (Number.isNaN(d.getTime())) return null;
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+  }
   if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
   const ru = /^(\d{2})\.(\d{2})\.(\d{4})/.exec(s);
   if (ru) return `${ru[3]}-${ru[2]}-${ru[1]}`;
   return null;
 }
 
+function tokenizeWords(text) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/ё/g, 'е')
+    .split(/[^a-zа-я0-9]+/i)
+    .filter(Boolean);
+}
+
+function wordMatchesToken(queryWord, targetToken) {
+  if (targetToken === queryWord) return 'exact';
+  if (targetToken.includes(queryWord)) return 'substr';
+  // Russian stem prefix match (e.g. "хирург" <-> "хирургическая", "стоматолог" <-> "стоматология")
+  if (queryWord.length >= 5 && targetToken.length >= 5) {
+    const stemLen = Math.min(queryWord.length, targetToken.length, 6);
+    if (stemLen >= 5 && targetToken.startsWith(queryWord.slice(0, stemLen))) {
+      return 'stem';
+    }
+  }
+  return null;
+}
+
 function matchSpecialtyScore(name, query) {
-  const n = name.trim().toLowerCase();
-  const q = query.trim().toLowerCase();
+  const n = String(name || '').trim().toLowerCase().replace(/ё/g, 'е');
+  const q = String(query || '').trim().toLowerCase().replace(/ё/g, 'е');
   if (!q) return 0;
-  if (n === q) return 3;
-  // Whole-word match (so "Терапевт" beats "Физиотерапевт")
-  const tokens = n.split(/[\s\-(),./]+/).filter(Boolean);
-  if (tokens.includes(q)) return 2;
+  if (n === q) return 5;
+
+  const qTokens = tokenizeWords(q);
+  const nTokens = tokenizeWords(n);
+  if (qTokens.length === 0 || nTokens.length === 0) return 0;
+
+  // Check if every query word matches a token in name in ANY word order
+  let allExact = true;
+  let allMatched = true;
+  for (const qw of qTokens) {
+    let bestWordMatch = null;
+    for (const nt of nTokens) {
+      const m = wordMatchesToken(qw, nt);
+      if (m === 'exact') {
+        bestWordMatch = 'exact';
+        break;
+      }
+      if (m === 'substr' && bestWordMatch !== 'substr') bestWordMatch = 'substr';
+      if (m === 'stem' && !bestWordMatch) bestWordMatch = 'stem';
+    }
+    if (!bestWordMatch) {
+      allMatched = false;
+      break;
+    }
+    if (bestWordMatch !== 'exact') {
+      allExact = false;
+    }
+  }
+
+  if (allMatched && allExact) return 4;
+  if (allMatched && qTokens.length > 1) return 3;
+  if (allMatched) return 2;
   if (n.includes(q)) return 1;
   return 0;
+}
+
+function matchesDoctorQuery(doctorName, doctorQuery) {
+  const qTokens = tokenizeWords(doctorQuery);
+  if (qTokens.length === 0) return true;
+  const hay = String(doctorName || '').toLowerCase().replace(/ё/g, 'е');
+  return qTokens.every((w) => hay.includes(w));
 }
 
 export async function launchBrowser(userDataDir, { headless = false } = {}) {
@@ -440,12 +503,20 @@ export async function extractDoctorSlotsFromDom(page, doctorCard, config, now, a
       await toggler.click();
     }
     await Promise.race([
-      doctorCard.locator('.datepicker-slot').first().waitFor({ state: 'visible', timeout: 1200 }),
-      doctorCard.locator('.js-slot').first().waitFor({ state: 'visible', timeout: 1200 }),
+      doctorCard.locator('.datepicker-slot').first().waitFor({ state: 'visible', timeout: 2500 }),
+      doctorCard.locator('.js-slot').first().waitFor({ state: 'visible', timeout: 2500 }),
+      page.locator('#error-modal').waitFor({ state: 'visible', timeout: 2500 }),
     ]).catch(() => {});
+
+    // If opening this doctor showed an error modal (e.g. "Нет свободных талонов"), close it and move on.
+    const modalErr = await readAndDismissErrorModal(page);
+    if (modalErr) {
+      return [];
+    }
   }
 
   const allowedDates = getAllowedDateSet(now, config.maxDaysAhead);
+  const allowedMonths = new Set(Array.from(allowedDates).map((d) => d.slice(0, 7)));
   const collected = new Map();
 
   // Merge API-intercepted slots if available (fastest, avoids missing slow datepicker renders)
@@ -467,23 +538,40 @@ export async function extractDoctorSlotsFromDom(page, doctorCard, config, now, a
     }
   }
 
-  const dpSlots = doctorCard.locator('.datepicker-slot');
-  const dpCount = await dpSlots.count();
+  async function scanVisibleDatepickerSlots() {
+    const dpSlots = doctorCard.locator('.datepicker-slot');
+    const dpCount = await dpSlots.count();
+    const seenMonths = new Set();
 
-  if (dpCount > 0) {
     for (let i = 0; i < dpCount; i++) {
       const dpBtn = dpSlots.nth(i);
       const rawDate = await dpBtn.getAttribute('data-date');
       const normDate = normalizeDateAttr(rawDate);
+      if (normDate) seenMonths.add(normDate.slice(0, 7));
       if (normDate && !allowedDates.has(normDate)) continue;
 
       if (await dpBtn.isVisible().catch(() => false)) {
         await dpBtn.click().catch(() => {});
-        await doctorCard.locator('.js-slot').first().waitFor({ state: 'visible', timeout: 300 }).catch(() => {});
+        await doctorCard.locator('.js-slot').first().waitFor({ state: 'visible', timeout: 400 }).catch(() => {});
         const daySlots = await readVisibleSlotsInDoctor(doctorCard, doctorMeta);
         for (const s of daySlots) {
           collected.set(s.ticketId, s);
         }
+      }
+    }
+    return { dpCount, seenMonths };
+  }
+
+  const firstPass = await scanVisibleDatepickerSlots();
+  if (firstPass.dpCount > 0) {
+    // Handle month boundary (e.g. Dec 31 -> Jan 1): if another allowed month exists, advance calendar once.
+    const needsNextMonth = Array.from(allowedMonths).some((m) => !firstPass.seenMonths.has(m));
+    if (needsNextMonth) {
+      const nextMonthBtn = doctorCard.locator('.js-next-month').first();
+      if ((await nextMonthBtn.count()) > 0 && (await nextMonthBtn.isVisible().catch(() => false))) {
+        await nextMonthBtn.click().catch(() => {});
+        await sleep(150);
+        await scanVisibleDatepickerSlots();
       }
     }
   } else {
@@ -508,21 +596,41 @@ async function findSlotElementByTicketId(doctorCard, ticketId) {
   return null;
 }
 
+async function clickDatepickerDay(doctorCard, targetDateStr) {
+  async function tryVisibleMonth() {
+    const dpSlots = doctorCard.locator('.datepicker-slot');
+    const dpCount = await dpSlots.count();
+    for (let i = 0; i < dpCount; i++) {
+      const dpBtn = dpSlots.nth(i);
+      const normDate = normalizeDateAttr(await dpBtn.getAttribute('data-date'));
+      if (normDate === targetDateStr) {
+        await dpBtn.click().catch(() => {});
+        await doctorCard.locator('.js-slot').first().waitFor({ state: 'visible', timeout: 600 }).catch(() => {});
+        return true;
+      }
+    }
+    return false;
+  }
+
+  if (await tryVisibleMonth()) return true;
+
+  // Try navigating prev/next month in case calendar is showing another month
+  for (const navSel of ['.js-prev-month', '.js-next-month', '.js-next-month']) {
+    const navBtn = doctorCard.locator(navSel).first();
+    if ((await navBtn.count()) > 0 && (await navBtn.isVisible().catch(() => false))) {
+      await navBtn.click().catch(() => {});
+      await sleep(150);
+      if (await tryVisibleMonth()) return true;
+    }
+  }
+  return false;
+}
+
 async function clickSlotAndSignUp(page, doctorCard, bestSlot, config, notifier) {
   const parsed = parseVisitStart(bestSlot.visitStart);
   const targetDateStr = parsed ? parsed.dateStr : bestSlot.dateStr;
 
-  const dpSlots = doctorCard.locator('.datepicker-slot');
-  const dpCount = await dpSlots.count();
-  for (let i = 0; i < dpCount; i++) {
-    const dpBtn = dpSlots.nth(i);
-    const normDate = normalizeDateAttr(await dpBtn.getAttribute('data-date'));
-    if (normDate === targetDateStr) {
-      await dpBtn.click().catch(() => {});
-      await doctorCard.locator('.js-slot').first().waitFor({ state: 'visible', timeout: 500 }).catch(() => {});
-      break;
-    }
-  }
+  await clickDatepickerDay(doctorCard, targetDateStr);
 
   const slotBtn = await findSlotElementByTicketId(doctorCard, bestSlot.ticketId);
   if (!slotBtn || !(await slotBtn.isVisible().catch(() => false))) {
@@ -720,19 +828,29 @@ export async function huntAndBook(page, config, notifier, { huntEndAt, nowFn = (
       const docCount = await doctorCards.count();
 
       if (docCount > 0) {
-        const doctorQuery = (config.doctorQuery || '').trim().toLowerCase();
         for (let i = 0; i < docCount; i++) {
           if (nowFn().getTime() >= huntEndAt.getTime()) break;
 
           const card = doctorCards.nth(i);
           const docName = ((await card.getAttribute('data-doctor-name').catch(() => '')) || '').trim();
-          if (doctorQuery && !docName.toLowerCase().includes(doctorQuery)) {
+          if (config.doctorQuery && !matchesDoctorQuery(docName, config.doctorQuery)) {
             continue;
           }
 
           try {
             const now = nowFn();
             const rawSlots = await extractDoctorSlotsFromDom(page, card, config, now, apiSlotsCache);
+
+            if (attempt === 1) {
+              const sortedAll = rawSlots
+                .map((s) => ({ ...s, p: parseVisitStart(s.visitStart) }))
+                .filter((s) => s.p)
+                .sort((a, b) => a.p.date.getTime() - b.p.date.getTime());
+              const earliest = sortedAll[0] ? `${sortedAll[0].p.dateStr} ${sortedAll[0].p.timeStr}` : 'нет';
+              notifier.log(
+                `Врач "${docName}": всего слотов ${rawSlots.length} (ближайший: ${earliest}).`
+              );
+            }
 
             // Try remaining valid slots on THIS doctor before moving to the next doctor.
             while (nowFn().getTime() < huntEndAt.getTime()) {

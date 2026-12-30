@@ -129,7 +129,8 @@ export function selectBestSlot(slots, options = {}, now = new Date()) {
 
     if (doctorQuery) {
       const name = String(slot.doctorName || '').toLowerCase();
-      if (!name.includes(doctorQuery)) continue;
+      const queryWords = doctorQuery.split(/\s+/).filter(Boolean);
+      if (!queryWords.every((w) => name.includes(w))) continue;
     }
 
     candidates.push({

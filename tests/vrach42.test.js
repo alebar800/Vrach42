@@ -622,3 +622,122 @@ test('selectClinicStep expands collapsed attached LPU accordion matching clinic 
     fs.rmSync(logsDir, { recursive: true, force: true });
   }
 });
+
+test('huntAndBook handles bootstrap-datepicker UTC-ms data-date and reversed specialty/doctor word order', async () => {
+  const logsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vrach42-ms-date-'));
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    const dec30Ms = Date.UTC(2026, 11, 30); // 2026-12-30 UTC midnight ms (real bootstrap-datepicker format)
+    const dec31Ms = Date.UTC(2026, 11, 31); // 2026-12-31 UTC midnight ms
+
+    const html = `<!DOCTYPE html>
+<html lang="ru"><body>
+  <div id="step3" class="service-tabs__item">
+    <div id="specialitiesOutput">
+      <div class="service-speciality" data-speciality-name="Стоматология терапевтическая">
+        <button type="button" class="service-speciality__button">Стоматология терапевтическая</button>
+      </div>
+      <div class="service-speciality" data-speciality-name="Стоматология хирургическая">
+        <button type="button" class="service-speciality__button">Стоматология хирургическая</button>
+      </div>
+    </div>
+  </div>
+  <div id="step4" class="service-tabs__item" style="display:none">
+    <div id="doctorsOutput"></div>
+  </div>
+  <div id="step6" class="service-tabs__item" style="display:none">
+    <div class="js-appointment-info-output"></div>
+  </div>
+  <script>
+    const slotsByMs = {
+      '${dec30Ms}': [],
+      '${dec31Ms}': [
+        { ticketId: 'MS-777', visitStart: '2026-12-31T13:00:00', room: '12' }
+      ]
+    };
+    document.querySelectorAll('.service-speciality__button').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const spec = btn.closest('.service-speciality').dataset.specialityName;
+        if (spec !== 'Стоматология хирургическая') return;
+        document.getElementById('step3').style.display = 'none';
+        document.getElementById('step4').style.display = 'block';
+        document.getElementById('doctorsOutput').innerHTML = \`
+          <div class="js-doctor service-doctor" data-doctor-id="d42" data-doctor-name="Смирнова Елена Викторовна">
+            <button type="button" class="js-doctor-toggler">Смирнова Елена Викторовна</button>
+            <div class="service-doctor-drop" style="display:none">
+              <div class="date-picker">
+                <table><tbody><tr>
+                  <td class="datepicker-slot active" data-date="${dec30Ms}"><div>30</div></td>
+                  <td class="datepicker-slot" data-date="${dec31Ms}"><div>31</div></td>
+                </tr></tbody></table>
+              </div>
+              <div class="js-slots"></div>
+              <button type="button" class="service-doctor__sign-up" disabled>Записаться</button>
+            </div>
+          </div>\`;
+
+        const card = document.querySelector('.js-doctor');
+        const drop = card.querySelector('.service-doctor-drop');
+        const slotsEl = card.querySelector('.js-slots');
+        const signUp = card.querySelector('.service-doctor__sign-up');
+
+        function renderDay(msKey) {
+          const list = slotsByMs[msKey] || [];
+          slotsEl.innerHTML = list.map((s) => \`
+            <button type="button" class="js-slot" data-ticket-id="\${s.ticketId}" data-visit-start="\${s.visitStart}" data-room="\${s.room}">
+              \${s.visitStart.slice(11, 16)}
+            </button>\`).join('');
+          slotsEl.querySelectorAll('.js-slot').forEach((b) => {
+            b.addEventListener('click', () => {
+              card.dataset.ticketId = b.dataset.ticketId;
+              signUp.disabled = false;
+            });
+          });
+        }
+
+        card.querySelector('.js-doctor-toggler').addEventListener('click', () => {
+          drop.style.display = 'block';
+          // Initially opens on Dec 30 (empty) while Dec 31 has MS-777!
+          renderDay('${dec30Ms}');
+        });
+
+        card.querySelectorAll('.datepicker-slot').forEach((td) => {
+          td.addEventListener('click', () => renderDay(td.dataset.date));
+        });
+
+        signUp.addEventListener('click', () => {
+          window.__booked = card.dataset.ticketId;
+          document.getElementById('step4').style.display = 'none';
+          document.getElementById('step6').style.display = 'block';
+          document.querySelector('.js-appointment-info-output').textContent = 'OK ' + card.dataset.ticketId;
+        });
+      });
+    });
+  </script>
+</body></html>`;
+
+    await page.setContent(html);
+    const notifier = createNotifier({ logsDir, silent: true });
+    // Reversed word order for BOTH specialty and doctor!
+    const cfg = sampleConfig({
+      dryRun: false,
+      specialtyQuery: 'хирургическая стоматология',
+      doctorQuery: 'Елена Смирнова',
+      timeWindows: '12:00-14:00',
+    });
+
+    const started = Date.now();
+    const res = await huntAndBook(page, cfg, notifier, {
+      huntEndAt: new Date(2026, 11, 30, 8, 0, 8),
+      nowFn: () => new Date(new Date(2026, 11, 30, 8, 0, 5).getTime() + (Date.now() - started)),
+    });
+
+    assert.equal(res.status, 'booked');
+    assert.equal(res.slot.ticketId, 'MS-777');
+    assert.equal(await page.evaluate(() => window.__booked), 'MS-777');
+  } finally {
+    await browser.close();
+    fs.rmSync(logsDir, { recursive: true, force: true });
+  }
+});
