@@ -516,3 +516,109 @@ test('huntAndBook tries second slot on same doctor if first slot fails mid-click
     fs.rmSync(logsDir, { recursive: true, force: true });
   }
 });
+
+test('selectClinicStep expands collapsed attached LPU accordion matching clinic or category and handles cleanOtherDistricts', async () => {
+  const logsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vrach42-acc-'));
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    const accordionHtml = `<!DOCTYPE html>
+<html lang="ru">
+<head><style>
+  .districts-list-item .district-lpus-list { display: none; }
+  .districts-list-item.is-district-opened .district-lpus-list { display: block; }
+</style></head>
+<body>
+  <div id="attachedLpusOutput">
+    <div class="districts-list">
+      <div class="districts-list-item">
+        <div class="districts-list-item-header">
+          <div class="districts-list-item-header__title">Инфекционная служба</div>
+          <button type="button" class="toggler-button district__toggler">Показать</button>
+        </div>
+        <div class="district-lpus-list">
+          <div class="service-mo-1">
+            <button type="button" class="js-choose-lpu" data-lpu-id="1" data-lpu-name="Инфекционная больница №1">Выбрать</button>
+          </div>
+        </div>
+      </div>
+      <div class="districts-list-item">
+        <div class="districts-list-item-header">
+          <div class="districts-list-item-header__title">Стоматологическая поликлиника детская</div>
+          <button type="button" class="toggler-button district__toggler">Показать</button>
+        </div>
+        <div class="district-lpus-list">
+          <div class="service-mo-1">
+            <button type="button" class="js-choose-lpu" data-lpu-id="641" data-lpu-address="пр-кт Кузнецкстроевский 20" data-lpu-name="Стоматологическая поликлиника №5, ГАУЗ «НГКСП»">Выбрать</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div id="specialitiesOutput" style="display:none">
+    <div class="service-speciality" data-speciality-name="Стоматология хирургическая">
+      <button type="button" class="service-speciality__button">Стоматология хирургическая</button>
+    </div>
+  </div>
+  <script>
+    // Mirror real vrach42.ru cleanOtherDistricts behavior: opening one closes siblings!
+    document.querySelectorAll('.district__toggler').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const item = btn.closest('.districts-list-item');
+        const wasOpen = item.classList.contains('is-district-opened');
+        document.querySelectorAll('.districts-list-item.is-district-opened').forEach((el) => {
+          el.classList.remove('is-district-opened');
+        });
+        if (!wasOpen) item.classList.add('is-district-opened');
+      });
+    });
+    document.querySelectorAll('.js-choose-lpu').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        window.__chosenLpuId = btn.dataset.lpuId;
+        document.getElementById('specialitiesOutput').style.display = 'block';
+      });
+    });
+  </script>
+</body></html>`;
+
+    const notifier = createNotifier({ logsDir, silent: true });
+
+    // 1. Match by clinic name inside collapsed attached accordion
+    await page.setContent(accordionHtml);
+    const name1 = await selectClinicStep(
+      page,
+      sampleConfig({ mode: 'attached', clinicQuery: 'Стоматологическая поликлиника №5' }),
+      notifier,
+      { waitSpecTimeoutMs: 2000 }
+    );
+    assert.match(name1, /Стоматологическая поликлиника №5/);
+    assert.equal(await page.evaluate(() => window.__chosenLpuId), '641');
+
+    // 2. Match by category title ("Стоматологическая поликлиника детская")
+    await page.setContent(accordionHtml);
+    const name2 = await selectClinicStep(
+      page,
+      sampleConfig({ mode: 'attached', clinicQuery: 'Стоматологическая поликлиника детская' }),
+      notifier,
+      { waitSpecTimeoutMs: 2000 }
+    );
+    assert.match(name2, /Стоматологическая поликлиника №5/);
+    assert.equal(await page.evaluate(() => window.__chosenLpuId), '641');
+
+    // 3. Unmatched query throws helpful list of available clinics
+    await page.setContent(accordionHtml);
+    await assert.rejects(
+      () =>
+        selectClinicStep(
+          page,
+          sampleConfig({ mode: 'attached', clinicQuery: 'Несуществующая больница' }),
+          notifier,
+          { waitSpecTimeoutMs: 1000 }
+        ),
+      /Стоматологическая поликлиника №5/
+    );
+  } finally {
+    await browser.close();
+    fs.rmSync(logsDir, { recursive: true, force: true });
+  }
+});

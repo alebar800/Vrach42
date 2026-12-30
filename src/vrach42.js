@@ -255,50 +255,84 @@ export async function fillPatientStep(page, config, notifier) {
   notifier.log(`Шаг 1 пройден, найдено медорганизаций: ${lpuCount}.`);
 }
 
+function matchesQueryText(haystack, query) {
+  const h = haystack.toLowerCase();
+  const q = query.toLowerCase();
+  if (h.includes(q)) return true;
+  const words = q.split(/\s+/).filter(Boolean);
+  return words.length > 1 && words.every((w) => h.includes(w));
+}
+
 export async function selectClinicStep(page, config, notifier, { waitSpecTimeoutMs = 15000 } = {}) {
   const isAttached = config.mode === 'attached';
   const containerSel = isAttached ? '#attachedLpusOutput' : '#lpusOutput';
-  const query = (config.clinicQuery || '').trim().toLowerCase();
-
-  if (!isAttached) {
-    const togglers = page.locator(`${containerSel} .districts-list-item:not(.is-district-opened) .district__toggler`);
-    const tCount = await togglers.count();
-    for (let i = 0; i < tCount; i++) {
-      const btn = togglers.nth(i);
-      if (await btn.isVisible().catch(() => false)) {
-        await btn.click().catch(() => {});
-      }
-    }
-  }
+  const query = (config.clinicQuery || '').trim();
 
   const clinicButtons = page.locator(`${containerSel} .js-choose-lpu`);
-  const count = await clinicButtons.count();
-  if (count === 0) {
+  const entries = await clinicButtons.evaluateAll((nodes) =>
+    nodes.map((btn, index) => {
+      const group = btn.closest('.districts-list-item');
+      const groupTitle = group?.querySelector('.districts-list-item-header__title')?.textContent || '';
+      const cardTitle = btn.closest('.service-mo-1')?.querySelector('.service-mo-1__title')?.textContent || '';
+      const name = (btn.getAttribute('data-lpu-name') || cardTitle || btn.textContent || '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const address = (btn.getAttribute('data-lpu-address') || '').replace(/\s+/g, ' ').trim();
+      return {
+        index,
+        name,
+        address,
+        groupTitle: groupTitle.replace(/\s+/g, ' ').trim(),
+      };
+    })
+  );
+
+  if (entries.length === 0) {
     throw new Error('Не найдено ни одной медорганизации для выбора.');
   }
 
-  let chosenIndex = -1;
-  let chosenName = '';
+  let chosen = null;
+  if (!query) {
+    chosen = entries[0];
+  } else {
+    // Priority 1: match clinic name or address; Priority 2: match accordion category title
+    chosen =
+      entries.find((e) => matchesQueryText(`${e.name} ${e.address}`, query)) ||
+      entries.find((e) => e.groupTitle && matchesQueryText(e.groupTitle, query)) ||
+      null;
+  }
 
-  for (let i = 0; i < count; i++) {
-    const btn = clinicButtons.nth(i);
-    const dataName = (await btn.getAttribute('data-lpu-name')) || '';
-    const text = (await btn.innerText().catch(() => '')) || '';
-    const fullName = (dataName || text).replace(/\s+/g, ' ').trim();
+  if (!chosen) {
+    const preview = entries
+      .slice(0, 12)
+      .map((e) => (e.groupTitle ? `[${e.groupTitle}] ${e.name}` : e.name))
+      .join('; ');
+    const more = entries.length > 12 ? ` ... (всего ${entries.length})` : '';
+    throw new Error(
+      `Медорганизация по запросу "${config.clinicQuery}" не найдена. Доступные: ${preview}${more}`
+    );
+  }
 
-    if (!query || fullName.toLowerCase().includes(query)) {
-      chosenIndex = i;
-      chosenName = fullName;
-      break;
+  const label = chosen.groupTitle ? `${chosen.name} (${chosen.groupTitle})` : chosen.name;
+  notifier.log(`Выбираю медорганизацию: ${label}`);
+
+  const chosenBtn = clinicButtons.nth(chosen.index);
+  if (!(await chosenBtn.isVisible().catch(() => false))) {
+    const parentGroup = chosenBtn.locator(
+      'xpath=ancestor::*[contains(concat(" ", normalize-space(@class), " "), " districts-list-item ")][1]'
+    );
+    if ((await parentGroup.count()) > 0) {
+      const toggler = parentGroup.locator('.district__toggler').first();
+      if ((await toggler.count()) > 0) {
+        await toggler.scrollIntoViewIfNeeded().catch(() => {});
+        await toggler.click({ timeout: 5000 });
+      }
     }
+    await chosenBtn.waitFor({ state: 'visible', timeout: 5000 });
   }
 
-  if (chosenIndex === -1) {
-    throw new Error(`Медорганизация по запросу "${config.clinicQuery}" не найдена.`);
-  }
-
-  notifier.log(`Выбираю медорганизацию: ${chosenName}`);
-  await clinicButtons.nth(chosenIndex).click();
+  await chosenBtn.scrollIntoViewIfNeeded().catch(() => {});
+  await chosenBtn.click({ timeout: 5000 });
 
   await Promise.race([
     page.locator('#specialitiesOutput .service-speciality').first().waitFor({ state: 'visible', timeout: waitSpecTimeoutMs }),
@@ -310,40 +344,59 @@ export async function selectClinicStep(page, config, notifier, { waitSpecTimeout
     throw new Error(`Ошибка при выборе медорганизации: ${modalErr}`);
   }
 
-  return chosenName;
+  return chosen.name;
 }
 
-async function clickSpecialty(page, specialtyQuery) {
+async function clickSpecialty(page, specialtyQuery, notifier = null, logAvailable = false) {
   const items = page.locator('#specialitiesOutput .service-speciality');
-  const count = await items.count();
+  const entries = await items.evaluateAll((nodes) =>
+    nodes.map((item, index) => {
+      const attrName = item.getAttribute('data-speciality-name') || '';
+      const titleText = item.querySelector('.service-speciality__title')?.textContent || '';
+      const text = item.textContent || '';
+      const btn = item.querySelector('.service-speciality__button');
+      const disabled = Boolean(btn && btn.disabled);
+      const displayName = (attrName || titleText || text).replace(/\s+/g, ' ').trim();
+      return { index, attrName, titleText, text, displayName, disabled };
+    })
+  );
 
-  let bestIdx = -1;
+  let best = null;
   let bestScore = 0;
-  let bestName = '';
 
-  for (let i = 0; i < count; i++) {
-    const item = items.nth(i);
-    const attrName = (await item.getAttribute('data-speciality-name')) || '';
-    const text = (await item.innerText().catch(() => '')) || '';
-    const displayName = (attrName || text).replace(/\s+/g, ' ').trim();
-    const score = Math.max(matchSpecialtyScore(attrName, specialtyQuery), matchSpecialtyScore(text, specialtyQuery));
+  for (const e of entries) {
+    const score = Math.max(
+      matchSpecialtyScore(e.attrName, specialtyQuery),
+      matchSpecialtyScore(e.titleText, specialtyQuery),
+      matchSpecialtyScore(e.text, specialtyQuery)
+    );
     if (score > bestScore) {
       bestScore = score;
-      bestIdx = i;
-      bestName = displayName;
+      best = e;
     }
   }
 
-  if (bestIdx === -1) return null;
+  if (!best) {
+    if (logAvailable && notifier && entries.length > 0) {
+      const names = entries.slice(0, 12).map((e) => e.displayName).join(', ');
+      notifier.log(`Доступные специальности в этой клинике: ${names}`);
+    }
+    return null;
+  }
 
-  const target = items.nth(bestIdx);
+  if (best.disabled) {
+    return null;
+  }
+
+  const target = items.nth(best.index);
   const btn = target.locator('.service-speciality__button').first();
   if ((await btn.count()) > 0) {
-    await btn.click();
+    await btn.scrollIntoViewIfNeeded().catch(() => {});
+    await btn.click({ timeout: 4000 });
   } else {
-    await target.click();
+    await target.click({ timeout: 4000 });
   }
-  return bestName;
+  return best.displayName;
 }
 
 async function readVisibleSlotsInDoctor(doctorCard, doctorMeta) {
@@ -645,7 +698,7 @@ export async function huntAndBook(page, config, notifier, { huntEndAt, nowFn = (
       // Step 3: Select target specialty (or reload via clinic if missing before 08:00).
       const specVisible = await page.locator('#specialitiesOutput .service-speciality').first().isVisible().catch(() => false);
       if (specVisible) {
-        const matchedSpec = await clickSpecialty(page, config.specialtyQuery);
+        const matchedSpec = await clickSpecialty(page, config.specialtyQuery, notifier, attempt === 1);
         if (!matchedSpec) {
           if (attempt === 1 || attempt % 10 === 0) {
             notifier.log(`Попытка #${attempt}: специальность "${config.specialtyQuery}" пока не отображается, обновляю клинику...`);
