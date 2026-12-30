@@ -1,0 +1,34 @@
+{
+  "mode": "attached",
+  "patient": {
+    "lastName": "Иванова",
+    "firstName": "Анна",
+    "middleName": "Сергеевна",
+    "birthdate": "15.04.1998",
+    "gender": "woman",
+    "snils": "123-456-789 00",
+    "omsSeries": "",
+    "omsNumber": "4200000000000000",
+    "phone": "+79001234567",
+    "email": "example@mail.ru"
+  },
+  "clinicQuery": "",
+  "specialtyQuery": "Терапевт",
+  "doctorQuery": "",
+  "maxDaysAhead": 1,
+  "timeWindows": "",
+  "timeFrom": "",
+  "timeTo": "",
+  "targetTime": "08:00:00",
+  "prepareLeadSeconds": 30,
+  "huntStartLeadSeconds": 3,
+  "huntDurationMinutes": 5,
+  "pollIntervalMs": 500,
+  "keepAliveIntervalMinutes": 10,
+  "dryRun": true,
+  "headless": false,
+  "telegram": {
+    "botToken": "",
+    "chatId": ""
+  }
+}

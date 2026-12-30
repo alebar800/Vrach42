@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <meta name="csrf-token" content="__CSRF_TOKEN__">
+  <title>Vrach42Bot — Автозапись к врачу</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar__title">
+      <span class="logo-dot" aria-hidden="true"></span>
+      <div>
+        <h1>Vrach42Bot</h1>
+        <p class="subtitle">Автозапись на vrach42.ru в 08:00</p>
+      </div>
+    </div>
+    <div id="status-pill" class="status-pill status-pill--idle" role="status" aria-live="polite">
+      <span class="status-pill__dot" aria-hidden="true"></span>
+      <span id="status-text">Готов к запуску</span>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="panel" aria-labelledby="settings-heading">
+      <h2 id="settings-heading" class="visually-hidden">Настройки записи</h2>
+
+      <form id="config-form" action="/api/config" method="POST" novalidate>
+        <fieldset class="card">
+          <legend>1. Данные пациента</legend>
+
+          <div class="radio-row" role="radiogroup" aria-label="Режим поиска медорганизации">
+            <label class="radio-chip" for="mode-attached">
+              <input type="radio" id="mode-attached" name="mode" value="attached" checked>
+              <span>По прикреплению</span>
+            </label>
+            <label class="radio-chip" for="mode-all">
+              <input type="radio" id="mode-all" name="mode" value="all">
+              <span>Все медучреждения</span>
+            </label>
+          </div>
+
+          <div class="grid-2">
+            <div class="field">
+              <label for="lastName">Фамилия <span aria-hidden="true">*</span></label>
+              <input id="lastName" name="lastName" type="text" required autocomplete="family-name" data-error="err-lastName">
+              <div id="err-lastName" class="error-msg">Укажите фамилию пациента.</div>
+            </div>
+            <div class="field">
+              <label for="firstName">Имя <span aria-hidden="true">*</span></label>
+              <input id="firstName" name="firstName" type="text" required autocomplete="given-name" data-error="err-firstName">
+              <div id="err-firstName" class="error-msg">Укажите имя пациента.</div>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="field">
+              <label for="middleName">Отчество</label>
+              <input id="middleName" name="middleName" type="text" autocomplete="additional-name">
+            </div>
+            <div class="field">
+              <label for="birthdate">Дата рождения <span aria-hidden="true">*</span></label>
+              <span id="hint-birthdate" class="hint">Формат: ДД.ММ.ГГГГ (например, 15.04.1998)</span>
+              <input id="birthdate" name="birthdate" type="text" inputmode="numeric" required pattern="\d{2}\.\d{2}\.\d{4}" autocomplete="bday" aria-describedby="hint-birthdate" data-error="err-birthdate">
+              <div id="err-birthdate" class="error-msg">Введите дату в формате ДД.ММ.ГГГГ.</div>
+            </div>
+          </div>
+
+          <div id="attached-only-fields" class="grid-2">
+            <div class="field">
+              <label for="snils">СНИЛС <span aria-hidden="true">*</span></label>
+              <span id="hint-snils" class="hint">Например: 123-456-789 00</span>
+              <input id="snils" name="snils" type="text" inputmode="numeric" required autocorrect="off" spellcheck="false" aria-describedby="hint-snils" data-error="err-snils">
+              <div id="err-snils" class="error-msg">Для режима «По прикреплению» нужен СНИЛС.</div>
+            </div>
+            <fieldset class="inline-fieldset">
+              <legend>Пол <span aria-hidden="true">*</span></legend>
+              <div class="radio-row">
+                <label class="radio-chip" for="gender-woman">
+                  <input type="radio" id="gender-woman" name="gender" value="woman" checked>
+                  <span>Женский</span>
+                </label>
+                <label class="radio-chip" for="gender-man">
+                  <input type="radio" id="gender-man" name="gender" value="man">
+                  <span>Мужской</span>
+                </label>
+              </div>
+            </fieldset>
+          </div>
+
+          <div class="grid-2">
+            <div class="field">
+              <label for="omsNumber">Номер полиса ОМС <span aria-hidden="true">*</span></label>
+              <input id="omsNumber" name="omsNumber" type="text" inputmode="numeric" required autocorrect="off" spellcheck="false" data-error="err-omsNumber">
+              <div id="err-omsNumber" class="error-msg">Укажите номер полиса ОМС (16 цифр).</div>
+            </div>
+            <div class="field">
+              <label for="omsSeries">Серия полиса (старый образец)</label>
+              <input id="omsSeries" name="omsSeries" type="text" autocorrect="off" spellcheck="false">
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="field">
+              <label for="phone">Телефон</label>
+              <input id="phone" name="phone" type="tel" autocomplete="tel" placeholder="+79001234567">
+            </div>
+            <div class="field">
+              <label for="email">Email (для талона)</label>
+              <input id="email" name="email" type="email" autocomplete="email" autocorrect="off" autocapitalize="none" spellcheck="false" data-error="err-email">
+              <div id="err-email" class="error-msg">Введите корректный email.</div>
+            </div>
+          </div>
+        </fieldset>
+
+        <fieldset class="card">
+          <legend>2. Куда записываемся</legend>
+
+          <div class="grid-2">
+            <div class="field">
+              <label for="specialtyQuery">Специальность врача <span aria-hidden="true">*</span></label>
+              <span id="hint-spec" class="hint">Например: Терапевт, Стоматолог, Невролог</span>
+              <input id="specialtyQuery" name="specialtyQuery" type="text" required aria-describedby="hint-spec" data-error="err-spec">
+              <div id="err-spec" class="error-msg">Укажите специальность врача.</div>
+            </div>
+            <div class="field">
+              <label for="clinicQuery">Поликлиника (необязательно)</label>
+              <span id="hint-clinic" class="hint">Часть названия или пусто (первая прикреплённая)</span>
+              <input id="clinicQuery" name="clinicQuery" type="text" aria-describedby="hint-clinic">
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="field">
+              <label for="doctorQuery">Конкретный врач (необязательно)</label>
+              <span id="hint-doc" class="hint">Часть фамилии или пусто (любой врач специальности)</span>
+              <input id="doctorQuery" name="doctorQuery" type="text" aria-describedby="hint-doc">
+            </div>
+            <div class="field">
+              <label for="maxDaysAhead">На какие дни ловить</label>
+              <span id="hint-days" class="hint">Насколько вперёд брать талон</span>
+              <select id="maxDaysAhead" name="maxDaysAhead" aria-describedby="hint-days">
+                <option value="0">Только на сегодня</option>
+                <option value="1" selected>На сегодня и завтра</option>
+                <option value="2">На ближайшие 3 дня</option>
+                <option value="7">На ближайшую неделю</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="timeWindows">Удобное время приёма (можно несколько интервалов)</label>
+            <span id="hint-timeWindows" class="hint">Оставьте пустым для любого времени, или выберите пресеты / впишите через запятую: 12:00-14:00, 17:00-19:00</span>
+            <input id="timeWindows" name="timeWindows" type="text" autocorrect="off" spellcheck="false" placeholder="Любое время (например: 12:00-14:00, 17:00-19:00)" aria-describedby="hint-timeWindows">
+            <div class="preset-row" role="group" aria-label="Быстрый выбор интервалов времени">
+              <button type="button" class="preset-chip" data-preset="any" aria-pressed="true">Любое время</button>
+              <button type="button" class="preset-chip" data-preset="08:00-12:00" aria-pressed="false">08:00–12:00</button>
+              <button type="button" class="preset-chip" data-preset="12:00-14:00" aria-pressed="false">12:00–14:00</button>
+              <button type="button" class="preset-chip" data-preset="14:00-18:00" aria-pressed="false">14:00–18:00</button>
+              <button type="button" class="preset-chip" data-preset="18:00-20:00" aria-pressed="false">18:00–20:00</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="targetTime">Время старта открытия талонов на сайте</label>
+            <span id="hint-targetTime" class="hint">Формат ЧЧ:ММ:СС (обычно на vrach42.ru это 08:00:00)</span>
+            <input id="targetTime" name="targetTime" type="text" required pattern="([01]\d|2[0-3]):[0-5]\d:[0-5]\d" value="08:00:00" aria-describedby="hint-targetTime" data-error="err-targetTime">
+            <div id="err-targetTime" class="error-msg">Введите время в формате ЧЧ:ММ:СС.</div>
+          </div>
+
+          <label class="checkbox-row" for="dryRun">
+            <input type="checkbox" id="dryRun" name="dryRun">
+            <span>
+              <strong>Тестовый режим (dry-run)</strong> — найти талон и сделать скриншот, но НЕ отправлять реальную запись
+            </span>
+          </label>
+
+          <details class="extra-box">
+            <summary>Уведомления в Telegram (необязательно)</summary>
+            <div class="extra-box__body">
+              <div class="grid-2">
+                <div class="field">
+                  <label for="tgBotToken">Telegram Bot Token</label>
+                  <input id="tgBotToken" name="tgBotToken" type="text" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="123456:ABC-...">
+                </div>
+                <div class="field">
+                  <label for="tgChatId">Telegram Chat ID</label>
+                  <input id="tgChatId" name="tgChatId" type="text" inputmode="numeric" autocorrect="off" spellcheck="false" placeholder="123456789">
+                </div>
+              </div>
+            </div>
+          </details>
+        </fieldset>
+
+        <div class="form-footer">
+          <button type="submit" id="save-btn" class="btn btn--secondary">Сохранить настройки</button>
+          <div id="form-feedback" class="feedback" role="status" aria-live="polite"></div>
+        </div>
+      </form>
+    </section>
+
+    <aside class="panel panel--right" aria-labelledby="control-heading">
+      <div class="card">
+        <h2 id="control-heading">3. Управление</h2>
+        <p class="help-note">
+          Настройки сохраняются автоматически при запуске. Во время ночного ожидания компьютер не уснёт (не закрывайте крышку ноутбука и оставьте на зарядке).
+        </p>
+
+        <div class="actions">
+          <button type="button" id="btn-start" class="btn btn--primary">Запустить охоту к 08:00</button>
+          <div class="actions__row">
+            <button type="button" id="btn-dry-run" class="btn btn--secondary">Тест сейчас</button>
+            <button type="button" id="btn-login" class="btn btn--secondary">Войти в Госуслуги</button>
+          </div>
+          <button type="button" id="btn-stop" class="btn btn--danger" hidden>Остановить бота</button>
+        </div>
+      </div>
+
+      <div class="card log-card">
+        <div class="card__header">
+          <h2>Журнал работы</h2>
+          <button type="button" id="btn-clear-log" class="btn-link">Очистить</button>
+        </div>
+        <pre id="log-output" class="log-output" aria-live="off">Нажмите «Тест сейчас» для проверки или «Запустить охоту к 08:00».</pre>
+      </div>
+
+      <div id="screenshot-card" class="card" hidden>
+        <div class="card__header">
+          <h2>Последний скриншот</h2>
+          <a id="screenshot-link" href="/api/screenshot/latest" target="_blank" rel="noopener">Открыть крупно</a>
+        </div>
+        <p id="screenshot-meta" class="hint"></p>
+        <a id="screenshot-img-link" href="/api/screenshot/latest" target="_blank" rel="noopener">
+          <img id="screenshot-img" class="screenshot-img" alt="Последний скриншот работы Vrach42Bot">
+        </a>
+      </div>
+    </aside>
+  </main>
+
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

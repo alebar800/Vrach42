@@ -1,0 +1,6 @@
+node_modules/
+user-data/
+logs/
+config.json
+.superpowers/
+docs/superpowers/

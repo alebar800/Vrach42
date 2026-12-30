@@ -1,0 +1,17 @@
+{
+  "name": "vrach42-bot",
+  "version": "1.0.0",
+  "description": "Локальная автозапись к врачу на vrach42.ru в 08:00 (Playwright)",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "gui": "node src/gui.js",
+    "start": "node src/index.js",
+    "login": "node src/index.js --login",
+    "dry-run": "node src/index.js --dry-run --now",
+    "test": "node --test tests/*.test.js"
+  },
+  "dependencies": {
+    "playwright": "^1.52.0"
+  }
+}
